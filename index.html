@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Absensi Face ID Otomatis</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, addDoc, onSnapshot, collection, query, serverTimestamp, orderBy, limit } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // Firebase configuration
+    const firebaseConfig = {
+      apiKey: "AIzaSyDqnNGO9ko0nlht3ljrqVGuYm7TaIbN6yo",
+      authDomain: "sample-firebase-ai-app-f1543.firebaseapp.com",
+      projectId: "sample-firebase-ai-app-f1543",
+      storageBucket: "sample-firebase-ai-app-f1543.firebasestorage.app",
+      messagingSenderId: "432850053606",
+      appId: "1:432850053606:web:943f5b4e2af9889c374e27"
+    };
+
+    let db, auth, userId;
+    let video, canvas, context;
+
+    const main = async () => {
+      const app = initializeApp(firebaseConfig);
+      db = getFirestore(app);
+      auth = getAuth(app);
+
+      await signInAnonymously(auth);
+      userId = auth.currentUser.uid;
+
+      video = document.getElementById('camera-feed');
+      canvas = document.getElementById('capture-canvas');
+      context = canvas.getContext('2d');
+      const statusMessageEl = document.getElementById('status-message');
+      const scanButton = document.getElementById('scan-button');
+      const captureButton = document.getElementById('capture-button');
+      const historyTableBody = document.getElementById('history-table-body');
+      const namaSelect = document.getElementById('nama-anak');
+
+      let lastImageData = null;
+
+      // Start / Stop camera
+      scanButton.addEventListener('click', () => {
+        if (video.srcObject && video.srcObject.active) {
+          stopCamera();
+          scanButton.textContent = 'Mulai Scan Wajah';
+          captureButton.style.display = 'none';
+          statusMessageEl.textContent = 'Scan dihentikan.';
+          statusMessageEl.className = 'text-gray-500 font-semibold mt-4';
+        } else {
+          startCamera();
+          scanButton.textContent = 'Hentikan Scan';
+          captureButton.style.display = 'block';
+        }
+      });
+
+      // Capture image
+      captureButton.addEventListener('click', async () => {
+        const namaDipilih = namaSelect.value;
+        if (!namaDipilih) {
+          statusMessageEl.textContent = "Silakan pilih nama terlebih dahulu.";
+          statusMessageEl.className = 'text-red-500 font-semibold mt-4';
+          return;
+        }
+        lastImageData = takePicture();
+        await submitAttendance(lastImageData, namaDipilih);
+      });
+
+      // Mulai kamera
+      const startCamera = async () => {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: "user" }, audio: false
+          });
+          video.srcObject = stream;
+          statusMessageEl.textContent = 'Kamera aktif. Silakan posisikan wajah Anda di depan kamera.';
+          statusMessageEl.className = 'text-green-500 font-semibold mt-4';
+        } catch (err) {
+          console.error("Error accessing camera:", err);
+          statusMessageEl.textContent = "Gagal mengakses kamera. Pastikan izin sudah diberikan.";
+          statusMessageEl.className = 'text-red-500 font-semibold mt-4';
+        }
+      };
+
+      const stopCamera = () => {
+        const stream = video.srcObject;
+        if (stream) {
+          const tracks = stream.getTracks();
+          tracks.forEach(track => track.stop());
+          video.srcObject = null;
+        }
+      };
+
+      const takePicture = () => {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/png');
+      };
+
+      // Ambil lokasi otomatis
+      const getCurrentLocation = () => {
+        return new Promise((resolve, reject) => {
+          if (!navigator.geolocation) {
+            reject("Geolocation tidak didukung browser ini.");
+            return;
+          }
+          navigator.geolocation.getCurrentPosition(async (pos) => {
+            const lat = pos.coords.latitude;
+            const lon = pos.coords.longitude;
+            let alamat = "";
+
+            try {
+              const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`);
+              const data = await res.json();
+              alamat = data.display_name || "Lokasi tidak diketahui";
+            } catch (e) {
+              alamat = "Gagal mendapatkan alamat";
+            }
+
+            resolve({ lat, lon, alamat });
+          }, (err) => {
+            reject("Gagal mendapatkan lokasi: " + err.message);
+          });
+        });
+      };
+
+      // Simpan absensi
+      const submitAttendance = async (dataUrl, namaDipilih) => {
+        statusMessageEl.textContent = 'Memproses absensi...';
+        statusMessageEl.className = 'text-blue-500 font-semibold mt-4';
+        try {
+          const { lat, lon, alamat } = await getCurrentLocation();
+
+          const absensiCollection = collection(db, "absensi");
+          await addDoc(absensiCollection, {
+            nama: namaDipilih,
+            waktu: serverTimestamp(),
+            lokasi: alamat,
+            lat: lat,
+            lon: lon,
+            status: 'Hadir',
+            foto: dataUrl,
+          });
+
+          statusMessageEl.textContent = `Absensi berhasil! ${namaDipilih} hadir.`;
+          statusMessageEl.className = 'text-green-500 font-semibold mt-4';
+          stopCamera();
+        } catch (e) {
+          console.error("Error adding document:", e);
+          statusMessageEl.textContent = "Gagal menyimpan data absensi.";
+          statusMessageEl.className = 'text-red-500 font-semibold mt-4';
+        }
+      };
+
+      // Listener riwayat absensi
+      const attendanceQuery = query(
+        collection(db, "absensi"),
+        orderBy('waktu', 'desc'),
+        limit(10)
+      );
+
+      onSnapshot(attendanceQuery, (snapshot) => {
+        historyTableBody.innerHTML = '';
+        snapshot.forEach((doc) => {
+          const data = doc.data();
+          const row = historyTableBody.insertRow();
+          row.innerHTML = `
+            <td class="px-6 py-4"><img src="${data.foto}" alt="Foto" class="h-10 w-10 rounded-full"></td>
+            <td class="px-6 py-4 text-sm text-gray-900">${data.nama || '-'}</td>
+            <td class="px-6 py-4 text-sm text-gray-900">
+              ${data.waktu ? new Date(data.waktu.toMillis()).toLocaleString() : '-'}
+            </td>
+            <td class="px-6 py-4 text-sm text-gray-900">${data.lokasi || '-'}</td>
+            <td class="px-6 py-4 text-sm text-blue-600">
+              ${data.lat && data.lon 
+                ? `<a href="https://www.google.com/maps?q=${data.lat},${data.lon}" target="_blank" class="underline">
+                    ${data.lat.toFixed(6)}, ${data.lon.toFixed(6)}
+                  </a>` 
+                : '-'}
+            </td>
+            <td class="px-6 py-4 text-sm text-gray-900">${data.status || '-'}</td>
+          `;
+        });
+      }, (error) => {
+        console.error("Error listening to attendance data:", error);
+        statusMessageEl.textContent = "Gagal memuat riwayat absensi.";
+        statusMessageEl.className = 'text-red-500 font-semibold mt-2';
+      });
+    };
+
+    window.onload = main;
+  </script>
+  <style>
+    body { font-family: 'Inter', sans-serif; background-color: #f0f4f8; }
+    .container { background: white; padding: 2rem; border-radius: 1.5rem; box-shadow: 0 10px 25px rgba(0,0,0,.1); max-width: 950px; margin:auto; }
+    .header { color:#1e3a8a; font-size:2rem; font-weight:700; }
+    .subtitle { color:#6b7280; margin-bottom:1rem; }
+    .button { background:#2563eb; color:white; font-weight:600; padding:0.75rem 2rem; border-radius:0.75rem; cursor:pointer; }
+    .table-container { margin-top:2rem; overflow-x:auto; }
+    .video-container { display:flex; justify-content:center; margin-top:1rem; border-radius:1rem; overflow:hidden; background:#e2e8f0; }
+    #camera-feed { width:100%; border-radius:1rem; }
+    #capture-canvas { display:none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1 class="header">Absensi Face ID</h1>
+    <p class="subtitle">Tekan tombol untuk melakukan absensi.</p>
+    
+    <!-- Dropdown Pilih Nama -->
+    <select id="nama-anak" class="border p-2 rounded mb-4 w-full">
+      <option value="">-- Pilih Nama --</option>
+      <option>AHMAD WIRANTO(TPM)</option>
+      <option>CANDRA ADI PURNA(TIPK)</option>
+      <option>DAHLIA SUAIDA NUR AMALINA(RPL)</option>
+      <option>ELVIRA AISYAH KIRANI(RPL)</option>
+      <option>HABIB(TITL)</option>
+      <option>HANDIKA PRATAMA(TITL)</option>
+      <option>JOKO ANDIKA(TPM)</option>
+      <option>NUN NAJIB SAPUTRA(TIPK)</option>
+    </select>
+
+    <div class="flex flex-col items-center">
+      <button id="scan-button" class="button">Mulai Scan Wajah</button>
+      <button id="capture-button" class="button mt-4" style="display:none;">Ambil Gambar</button>
+      <p id="status-message" class="font-semibold mt-4"></p>
+    </div>
+    <div class="video-container">
+      <video id="camera-feed" autoplay></video>
+      <canvas id="capture-canvas"></canvas>
+    </div>
+    <div class="table-container">
+      <h2 class="text-xl font-bold text-gray-800 mb-4">Riwayat Absensi</h2>
+      <table class="min-w-full border">
+        <thead class="bg-blue-100">
+          <tr>
+            <th class="px-6 py-3">Foto</th>
+            <th class="px-6 py-3">Nama</th>
+            <th class="px-6 py-3">Waktu</th>
+            <th class="px-6 py-3">Lokasi (alamat)</th>
+            <th class="px-6 py-3">Koordinat</th>
+            <th class="px-6 py-3">Status</th>
+          </tr>
+        </thead>
+        <tbody id="history-table-body" class="divide-y divide-gray-200"></tbody>
+      </table>
+    </div>
+  </div>
+</body>
+</html>
